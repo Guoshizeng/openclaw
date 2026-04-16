@@ -2,9 +2,10 @@ import chokidar from "chokidar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listChannelPlugins } from "../channels/plugins/index.js";
 import type { ChannelPlugin } from "../channels/plugins/types.js";
-import type { ConfigFileSnapshot, ConfigWriteNotification } from "../config/config.js";
+import type { ConfigFileSnapshot, ConfigWriteNotification, OpenClawConfig } from "../config/config.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
+import { isPluginInstallRecordMetadataPath } from "./config-reload-plan.js";
 import {
   buildGatewayReloadPlan,
   diffConfigPaths,
@@ -82,6 +83,22 @@ describe("diffConfigPaths", () => {
     };
 
     expect(diffConfigPaths(prev, next)).toEqual(["agents.list"]);
+  });
+});
+
+describe("isPluginInstallRecordMetadataPath", () => {
+  it("treats install record timestamp leaves as metadata-only (#49474)", () => {
+    expect(isPluginInstallRecordMetadataPath("plugins.installs.lossless-claw.resolvedAt")).toBe(true);
+    expect(isPluginInstallRecordMetadataPath("plugins.installs.lossless-claw.installedAt")).toBe(true);
+    expect(
+      isPluginInstallRecordMetadataPath("plugins.installs.@scoped/pkg.resolvedAt"),
+    ).toBe(true);
+  });
+
+  it("does not treat other plugins.installs fields as metadata-only", () => {
+    expect(isPluginInstallRecordMetadataPath("plugins.installs.foo.version")).toBe(false);
+    expect(isPluginInstallRecordMetadataPath("plugins.entries.foo")).toBe(false);
+    expect(isPluginInstallRecordMetadataPath("plugins.installs")).toBe(false);
   });
 });
 
@@ -363,7 +380,10 @@ function makeSnapshot(partial: Partial<ConfigFileSnapshot> = {}): ConfigFileSnap
 
 function createReloaderHarness(
   readSnapshot: () => Promise<ConfigFileSnapshot>,
-  options: { initialInternalWriteHash?: string | null } = {},
+  options: {
+    initialInternalWriteHash?: string | null;
+    initialConfig?: OpenClawConfig;
+  } = {},
 ) {
   const watcher = createWatcherMock();
   vi.spyOn(chokidar, "watch").mockReturnValue(watcher as unknown as never);
@@ -384,7 +404,7 @@ function createReloaderHarness(
     error: vi.fn(),
   };
   const reloader = startGatewayConfigReloader({
-    initialConfig: { gateway: { reload: { debounceMs: 0 } } },
+    initialConfig: options.initialConfig ?? { gateway: { reload: { debounceMs: 0 } } },
     initialInternalWriteHash: options.initialInternalWriteHash,
     readSnapshot,
     subscribeToWrites,
@@ -458,6 +478,68 @@ describe("startGatewayConfigReloader", () => {
     expect(log.warn).toHaveBeenCalledWith("config reload skipped (config file not found)");
 
     await reloader.stop();
+  });
+
+  it("ignores plugins.installs timestamp-only disk changes for reload (#49474)", async () => {
+    const initialConfig: OpenClawConfig = {
+      gateway: { reload: { debounceMs: 0 } },
+      plugins: {
+        installs: {
+          "lossless-claw": {
+            source: "npm",
+            resolvedAt: "2026-01-01T00:00:00.000Z",
+            installedAt: "2026-01-01T00:00:00.000Z",
+          },
+        },
+      },
+    };
+    const nextConfig: OpenClawConfig = {
+      ...initialConfig,
+      plugins: {
+        installs: {
+          "lossless-claw": {
+            ...initialConfig.plugins?.installs?.["lossless-claw"],
+            resolvedAt: "2026-03-17T21:01:05.607Z",
+            installedAt: "2026-03-17T21:01:29.442Z",
+          },
+        },
+      },
+    };
+    const readSnapshot = vi.fn().mockResolvedValue(makeSnapshot({ config: nextConfig }));
+    const harness = createReloaderHarness(readSnapshot, { initialConfig });
+    harness.watcher.emit("change");
+    await vi.runOnlyPendingTimersAsync();
+    expect(harness.onHotReload).not.toHaveBeenCalled();
+    expect(harness.onRestart).not.toHaveBeenCalled();
+    expect(harness.log.info).toHaveBeenCalledWith(
+      expect.stringContaining("config change suppressed (install-record metadata only:"),
+    );
+    await harness.reloader.stop();
+  });
+
+  it("still restarts when plugins.installs changes a non-metadata field", async () => {
+    const initialConfig: OpenClawConfig = {
+      gateway: { reload: { debounceMs: 0 } },
+      plugins: {
+        installs: {
+          "lossless-claw": { source: "npm", version: "1.0.0" },
+        },
+      },
+    };
+    const nextConfig: OpenClawConfig = {
+      ...initialConfig,
+      plugins: {
+        installs: {
+          "lossless-claw": { source: "npm", version: "2.0.0" },
+        },
+      },
+    };
+    const readSnapshot = vi.fn().mockResolvedValue(makeSnapshot({ config: nextConfig }));
+    const harness = createReloaderHarness(readSnapshot, { initialConfig });
+    harness.watcher.emit("change");
+    await vi.runOnlyPendingTimersAsync();
+    expect(harness.onRestart).toHaveBeenCalledTimes(1);
+    await harness.reloader.stop();
   });
 
   it("contains restart callback failures and retries on subsequent changes", async () => {
