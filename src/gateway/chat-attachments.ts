@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { estimateBase64DecodedBytes } from "../media/base64.js";
+import { MAX_IMAGE_BYTES } from "../media/constants.js";
 import { extensionForMime, mimeTypeFromFilePath } from "../media/mime.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import { sniffMimeFromBase64 } from "../media/sniff-mime-from-base64.js";
@@ -320,6 +321,19 @@ export async function parseMessageWithAttachments(
           `attachment ${label}: non-image attachments (${finalMime}) are not supported on this entrypoint`,
         );
       }
+      // The agent-side hydration path (`loadImageFromRef` via
+      // `optimizeAndClampImage` / GIF direct compare) caps at
+      // `MAX_IMAGE_BYTES`. Accepting image attachments larger than that would
+      // mean offloading a file the runner later drops to null — a successful
+      // request with a silently missing image. Reject here so the client sees
+      // an explicit 4xx. Non-image attachments continue to ride the full
+      // `maxBytes` ceiling because their downstream path (ctx.MediaPaths →
+      // Read/Bash) does not load them into the model.
+      if (isImage && sizeBytes > MAX_IMAGE_BYTES) {
+        throw new Error(
+          `attachment ${label}: image exceeds size limit (${sizeBytes} > ${MAX_IMAGE_BYTES} bytes)`,
+        );
+      }
 
       const shouldOffload = !isImage || sizeBytes > OFFLOAD_THRESHOLD_BYTES;
 
@@ -372,7 +386,17 @@ export async function parseMessageWithAttachments(
         mimeType: finalMime,
         label,
       });
-      imageOrder.push("offloaded");
+      // `imageOrder` drives `mergePromptAttachmentImages` and
+      // `splitPromptAndAttachmentRefs` downstream, which pair every "offloaded"
+      // slot with a trailing `[media attached: media://...]` URI in the
+      // prompt. Non-image offloads don't emit that URI (see the isImage branch
+      // above that appends mediaRef to updatedMessage), so including them here
+      // would make an offloaded image accidentally consume the slot a
+      // non-image file was meant to claim — reordering real images relative to
+      // inline ones. Only count image offloads toward the image ordering.
+      if (isImage) {
+        imageOrder.push("offloaded");
+      }
     }
   } catch (err) {
     // Best-effort cleanup before rethrowing.

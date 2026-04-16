@@ -188,7 +188,93 @@ describe("parseMessageWithAttachments", () => {
     expect(parsed.images[0]?.mimeType).toBe("image/png");
     expect(parsed.offloadedRefs).toHaveLength(1);
     expect(parsed.offloadedRefs[0]?.mimeType).toBe("application/pdf");
+    // imageOrder tracks image-only slots so downstream
+    // mergePromptAttachmentImages / splitPromptAndAttachmentRefs don't pair a
+    // non-image offload with a trailing `[media attached: media://...]` URI
+    // that was never emitted.
+    expect(parsed.imageOrder).toEqual(["inline"]);
+  });
+
+  it("excludes non-image offloads from imageOrder in mixed batches", async () => {
+    // Regression: prior behavior pushed "offloaded" for every offload,
+    // including non-image files. In a [non-image, inline, offloaded-image]
+    // batch this produced imageOrder=["offloaded","inline","offloaded"] even
+    // though only one `[media attached: media://...]` line is ever appended to
+    // the prompt (for the image offload). extractTrailingAttachmentMediaUris
+    // read count=2 against 1 trailing URI, and mergePromptAttachmentImages
+    // then placed the single offloaded image into the first "offloaded" slot
+    // — swapping it ahead of the inline image in model input.
+    const pdf = Buffer.from("%PDF-1.4\n").toString("base64");
+    const bigPng = Buffer.alloc(2_100_000);
+    bigPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    const { parsed } = await parseWithWarnings("x", [
+      {
+        type: "file",
+        mimeType: "application/pdf",
+        fileName: "report.pdf",
+        content: pdf,
+      },
+      {
+        type: "image",
+        mimeType: "image/png",
+        fileName: "dot.png",
+        content: PNG_1x1,
+      },
+      {
+        type: "image",
+        mimeType: "image/png",
+        fileName: "big.png",
+        content: bigPng.toString("base64"),
+      },
+    ]);
+    expect(parsed.images).toHaveLength(1);
+    expect(parsed.offloadedRefs.map((ref) => ref.mimeType)).toEqual([
+      "application/pdf",
+      "image/png",
+    ]);
     expect(parsed.imageOrder).toEqual(["inline", "offloaded"]);
+    // The offloaded-image URI is the sole trailing media:// line, matching
+    // imageOrder's single "offloaded" slot.
+    const trailingMediaLines = parsed.message
+      .split("\n")
+      .filter((line) => line.trim().startsWith("[media attached: media://inbound/"));
+    expect(trailingMediaLines).toHaveLength(1);
+  });
+
+  it("rejects image attachments above MAX_IMAGE_BYTES even when under the RPC cap", async () => {
+    // Regression: resolveChatAttachmentMaxBytes defaults to 20MB, but the
+    // agent-side hydration path (loadImageFromRef → optimizeAndClampImage /
+    // GIF compare) caps at MAX_IMAGE_BYTES (6MB). Accepting an image between
+    // the two caps here would offload a file the runner later drops to null,
+    // giving the client a successful response with a silently missing image.
+    // Non-image attachments of the same size must still be accepted because
+    // their downstream path (ctx.MediaPaths → Read/Bash) has no image-size
+    // dependency.
+    const tenMegaBytes = Buffer.alloc(10 * 1024 * 1024);
+    tenMegaBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    await expect(
+      parseMessageWithAttachments("x", [
+        {
+          type: "image",
+          mimeType: "image/png",
+          fileName: "huge.png",
+          content: tenMegaBytes.toString("base64"),
+        },
+      ]),
+    ).rejects.toThrow(/image exceeds size limit/i);
+
+    const tenMegaBytesPdf = Buffer.alloc(10 * 1024 * 1024);
+    tenMegaBytesPdf.set([0x25, 0x50, 0x44, 0x46], 0); // %PDF
+    const parsed = await parseMessageWithAttachments("x", [
+      {
+        type: "file",
+        mimeType: "application/pdf",
+        fileName: "huge.pdf",
+        content: tenMegaBytesPdf.toString("base64"),
+      },
+    ]);
+    expect(parsed.offloadedRefs).toHaveLength(1);
+    expect(parsed.offloadedRefs[0]?.mimeType).toBe("application/pdf");
   });
 
   it("preserves specific OOXML mime when sniff returns generic zip (docx)", async () => {
