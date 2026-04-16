@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
+import type { ChatType } from "../channels/chat-type.js";
+import { getChannelPlugin } from "../channels/plugins/registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SubagentLifecycleHookRunner } from "../plugins/hooks.js";
 import { resolveFirstBoundAccountId } from "../routing/bound-account-read.js";
@@ -283,6 +285,17 @@ function summarizeError(err: unknown): string {
   return "error";
 }
 
+function inferPeerKindForChannel(
+  channelId: string | undefined,
+  peerId: string | undefined,
+): ChatType | undefined {
+  if (!channelId || !peerId) {
+    return undefined;
+  }
+  const plugin = getChannelPlugin(channelId);
+  return plugin?.messaging?.inferTargetChatType?.({ to: peerId }) ?? undefined;
+}
+
 function resolveRequesterOriginForChild(params: {
   cfg: OpenClawConfig;
   targetAgentId: string;
@@ -303,6 +316,7 @@ function resolveRequesterOriginForChild(params: {
           channelId: params.requesterChannel,
           agentId: params.targetAgentId,
           peerId: params.requesterTo,
+          peerKind: inferPeerKindForChannel(params.requesterChannel, params.requesterTo),
         })
       : undefined;
   return normalizeDeliveryContext({
