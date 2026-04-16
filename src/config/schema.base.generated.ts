@@ -22223,6 +22223,12 @@ export const GENERATED_BASE_CONFIG_SCHEMA: BaseConfigSchemaResponse = {
               type: "string",
             },
           },
+          priority: {
+            type: "array",
+            items: {
+              type: "string",
+            },
+          },
           load: {
             type: "object",
             properties: {
