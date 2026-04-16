@@ -303,16 +303,24 @@ function normalizeRequesterPeerId(
   if (!value) {
     return undefined;
   }
-  for (const prefix of DELIVERY_TARGET_PREFIXES) {
-    if (value.toLowerCase().startsWith(prefix)) {
-      value = value.slice(prefix.length).trim();
-      break;
-    }
-  }
+  // Channels such as LINE emit `<channel>:<kind>:<id>` (e.g. `line:group:<id>`),
+  // so peel the channel namespace first, then loop stripping generic target-kind
+  // prefixes until the raw peer id surfaces.
   if (channelId) {
     const namespaced = `${channelId.toLowerCase()}:`;
     if (value.toLowerCase().startsWith(namespaced)) {
       value = value.slice(namespaced.length).trim();
+    }
+  }
+  let stripped = true;
+  while (stripped) {
+    stripped = false;
+    for (const prefix of DELIVERY_TARGET_PREFIXES) {
+      if (value.toLowerCase().startsWith(prefix)) {
+        value = value.slice(prefix.length).trim();
+        stripped = true;
+        break;
+      }
     }
   }
   return value || undefined;
@@ -320,13 +328,34 @@ function normalizeRequesterPeerId(
 
 function inferPeerKindForChannel(
   channelId: string | undefined,
-  peerId: string | undefined,
+  rawPeerTo: string | undefined,
+  normalizedPeerId: string | undefined,
 ): ChatType | undefined {
-  if (!channelId || !peerId) {
+  if (!channelId) {
     return undefined;
   }
-  const plugin = getChannelPlugin(channelId);
-  return plugin?.messaging?.inferTargetChatType?.({ to: peerId }) ?? undefined;
+  if (rawPeerTo) {
+    const plugin = getChannelPlugin(channelId);
+    const pluginInferred = plugin?.messaging?.inferTargetChatType?.({ to: rawPeerTo });
+    if (pluginInferred) {
+      return pluginInferred;
+    }
+  }
+  // Conservative fallback when the plugin does not implement inferTargetChatType
+  // (e.g. Matrix). Matrix room ids start with `!`, user ids with `@`; IRC-style
+  // channel ids start with `#`. Return undefined for anything unrecognized so
+  // the strict wildcard guard in bound-account-read falls through safely.
+  const id = (normalizedPeerId ?? rawPeerTo ?? "").trim();
+  if (!id) {
+    return undefined;
+  }
+  if (id.startsWith("@")) {
+    return "direct";
+  }
+  if (id.startsWith("!") || id.startsWith("#")) {
+    return "channel";
+  }
+  return undefined;
 }
 
 function resolveRequesterOriginForChild(params: {
@@ -350,7 +379,11 @@ function resolveRequesterOriginForChild(params: {
           channelId: params.requesterChannel,
           agentId: params.targetAgentId,
           peerId: normalizedPeerId,
-          peerKind: inferPeerKindForChannel(params.requesterChannel, params.requesterTo),
+          peerKind: inferPeerKindForChannel(
+            params.requesterChannel,
+            params.requesterTo,
+            normalizedPeerId,
+          ),
         })
       : undefined;
   return normalizeDeliveryContext({
