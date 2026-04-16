@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
+import type { ChatType } from "../channels/chat-type.js";
+import { getChannelPlugin } from "../channels/plugins/registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SubagentLifecycleHookRunner } from "../plugins/hooks.js";
+import { resolveFirstBoundAccountId } from "../routing/bound-account-read.js";
 import { isValidAgentId, normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -282,6 +285,115 @@ function summarizeError(err: unknown): string {
   return "error";
 }
 
+// Delivery targets carry a channel-side prefix (e.g. Matrix uses `room:<roomId>`
+// for thread delivery), but route bindings store raw peer ids on `match.peer.id`.
+// Strip known prefixes so exact peer matches in resolveFirstBoundAccountId do not
+// silently fail for real inbound traffic. Channel-specific plugins may apply
+// additional namespacing via `<channelId>:` as well.
+const DELIVERY_TARGET_PREFIXES = ["room:", "channel:", "chat:", "user:", "dm:", "group:"];
+
+function normalizeRequesterPeerId(
+  channelId: string | undefined,
+  requesterTo: string | undefined,
+): string | undefined {
+  if (!requesterTo) {
+    return undefined;
+  }
+  let value = requesterTo.trim();
+  if (!value) {
+    return undefined;
+  }
+  // Channels such as LINE emit `<channel>:<kind>:<id>` (e.g. `line:group:<id>`),
+  // so peel the channel namespace first, then loop stripping generic target-kind
+  // prefixes until the raw peer id surfaces.
+  if (channelId) {
+    const namespaced = `${channelId.toLowerCase()}:`;
+    if (value.toLowerCase().startsWith(namespaced)) {
+      value = value.slice(namespaced.length).trim();
+    }
+  }
+  let stripped = true;
+  while (stripped) {
+    stripped = false;
+    for (const prefix of DELIVERY_TARGET_PREFIXES) {
+      if (value.toLowerCase().startsWith(prefix)) {
+        value = value.slice(prefix.length).trim();
+        stripped = true;
+        break;
+      }
+    }
+  }
+  return value || undefined;
+}
+
+function inferPeerKindForChannel(
+  channelId: string | undefined,
+  rawPeerTo: string | undefined,
+  normalizedPeerId: string | undefined,
+): ChatType | undefined {
+  if (!channelId) {
+    return undefined;
+  }
+  if (rawPeerTo) {
+    const plugin = getChannelPlugin(channelId);
+    const pluginInferred = plugin?.messaging?.inferTargetChatType?.({ to: rawPeerTo });
+    if (pluginInferred) {
+      return pluginInferred;
+    }
+  }
+  // Conservative fallback when the plugin does not implement inferTargetChatType
+  // (e.g. Matrix). Matrix room ids start with `!`, user ids with `@`; IRC-style
+  // channel ids start with `#`. Return undefined for anything unrecognized so
+  // the strict wildcard guard in bound-account-read falls through safely.
+  const id = (normalizedPeerId ?? rawPeerTo ?? "").trim();
+  if (!id) {
+    return undefined;
+  }
+  if (id.startsWith("@")) {
+    return "direct";
+  }
+  if (id.startsWith("!") || id.startsWith("#")) {
+    return "channel";
+  }
+  return undefined;
+}
+
+function resolveRequesterOriginForChild(params: {
+  cfg: OpenClawConfig;
+  targetAgentId: string;
+  requesterAgentId: string;
+  requesterChannel?: string;
+  requesterAccountId?: string;
+  requesterTo?: string;
+  requesterThreadId?: string | number;
+}) {
+  // Same-agent spawns (a child of the same agent) must keep the caller's active
+  // inbound account, not re-resolve via bindings — the caller is already acting
+  // as that agent with a specific account, and a lookup could pick a different
+  // binding when the same agent has multiple accounts configured.
+  const normalizedPeerId = normalizeRequesterPeerId(params.requesterChannel, params.requesterTo);
+  const boundAccountId =
+    params.requesterChannel && params.targetAgentId !== params.requesterAgentId
+      ? resolveFirstBoundAccountId({
+          cfg: params.cfg,
+          channelId: params.requesterChannel,
+          agentId: params.targetAgentId,
+          peerId: normalizedPeerId,
+          peerKind: inferPeerKindForChannel(
+            params.requesterChannel,
+            params.requesterTo,
+            normalizedPeerId,
+          ),
+        })
+      : undefined;
+  return normalizeDeliveryContext({
+    channel: params.requesterChannel,
+    accountId: boundAccountId ?? params.requesterAccountId,
+    to: params.requesterTo,
+    threadId: params.requesterThreadId,
+  });
+}
+
 async function ensureThreadBindingForSubagentSpawn(params: {
   hookRunner: SubagentLifecycleHookRunner | null;
   childSessionKey: string;
@@ -382,12 +494,6 @@ export async function spawnSubagentDirect(
         ? params.cleanup
         : "keep";
   const expectsCompletionMessage = params.expectsCompletionMessage !== false;
-  const requesterOrigin = normalizeDeliveryContext({
-    channel: ctx.agentChannel,
-    accountId: ctx.agentAccountId,
-    to: ctx.agentTo,
-    threadId: ctx.agentThreadId,
-  });
   const hookRunner = subagentSpawnDeps.getGlobalHookRunner();
   const cfg = loadSubagentConfig();
 
@@ -449,6 +555,15 @@ export async function spawnSubagentDirect(
     };
   }
   const targetAgentId = requestedAgentId ? normalizeAgentId(requestedAgentId) : requesterAgentId;
+  const requesterOrigin = resolveRequesterOriginForChild({
+    cfg,
+    targetAgentId,
+    requesterAgentId,
+    requesterChannel: ctx.agentChannel,
+    requesterAccountId: ctx.agentAccountId,
+    requesterTo: ctx.agentTo,
+    requesterThreadId: ctx.agentThreadId,
+  });
   if (targetAgentId !== requesterAgentId) {
     const allowAgents =
       resolveAgentConfig(cfg, requesterAgentId)?.subagents?.allowAgents ??
