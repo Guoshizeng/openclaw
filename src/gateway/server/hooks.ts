@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sanitizeInboundSystemTags } from "../../auto-reply/reply/inbound-text.js";
 import type { CliDeps } from "../../cli/deps.js";
 import { loadConfig, type OpenClawConfig } from "../../config/config.js";
 import { resolveMainSessionKeyFromConfig } from "../../config/sessions.js";
@@ -40,9 +41,10 @@ export function createGatewayHooksRequestHandler(params: {
 
   const dispatchAgentHook = async (
     value: HookAgentDispatchPayload,
-  ): Promise<{ runId: string; outputText?: string }> => {
+  ): Promise<{ runId: string; outputText?: string; agentError?: string }> => {
     const sessionKey = value.sessionKey;
     const mainSessionKey = resolveMainSessionKeyFromConfig();
+    const safeName = sanitizeInboundSystemTags(value.name);
     const jobId = randomUUID();
     const now = Date.now();
     const delivery = value.deliver
@@ -55,7 +57,7 @@ export function createGatewayHooksRequestHandler(params: {
     const job: CronJob = {
       id: jobId,
       agentId: value.agentId,
-      name: value.name,
+      name: safeName,
       enabled: true,
       createdAtMs: now,
       updatedAtMs: now,
@@ -77,6 +79,38 @@ export function createGatewayHooksRequestHandler(params: {
 
     const runId = randomUUID();
 
+    const handleRunResult = (
+      result: Awaited<ReturnType<typeof runCronIsolatedAgentTurn>>,
+    ): { runId: string; outputText?: string } => {
+      const summary =
+        normalizeOptionalString(result.summary) ||
+        normalizeOptionalString(result.error) ||
+        result.status;
+      const prefix =
+        result.status === "ok" ? `Hook ${safeName}` : `Hook ${safeName} (${result.status})`;
+      if (!result.delivered) {
+        enqueueSystemEvent(`${prefix}: ${summary}`.trim(), {
+          sessionKey: mainSessionKey,
+          trusted: false,
+        });
+        if (value.wakeMode === "now") {
+          requestHeartbeatNow({ reason: `hook:${jobId}` });
+        }
+      }
+      return { runId, outputText: result.outputText };
+    };
+
+    const handleRunError = (err: unknown): void => {
+      logHooks.warn(`hook agent failed: ${String(err)}`);
+      enqueueSystemEvent(`Hook ${safeName} (error): ${String(err)}`, {
+        sessionKey: mainSessionKey,
+        trusted: false,
+      });
+      if (value.wakeMode === "now") {
+        requestHeartbeatNow({ reason: `hook:${jobId}:error` });
+      }
+    };
+
     if (value.blocking) {
       try {
         const cfg = loadConfig();
@@ -89,30 +123,10 @@ export function createGatewayHooksRequestHandler(params: {
           lane: "cron",
           deliveryContract: "shared",
         });
-        const summary =
-          normalizeOptionalString(result.summary) ||
-          normalizeOptionalString(result.error) ||
-          result.status;
-        const prefix =
-          result.status === "ok" ? `Hook ${value.name}` : `Hook ${value.name} (${result.status})`;
-        if (!result.delivered) {
-          enqueueSystemEvent(`${prefix}: ${summary}`.trim(), {
-            sessionKey: mainSessionKey,
-          });
-          if (value.wakeMode === "now") {
-            requestHeartbeatNow({ reason: `hook:${jobId}` });
-          }
-        }
-        return { runId, outputText: result.outputText };
+        return handleRunResult(result);
       } catch (err) {
-        logHooks.warn(`hook agent failed: ${String(err)}`);
-        enqueueSystemEvent(`Hook ${value.name} (error): ${String(err)}`, {
-          sessionKey: mainSessionKey,
-        });
-        if (value.wakeMode === "now") {
-          requestHeartbeatNow({ reason: `hook:${jobId}:error` });
-        }
-        return { runId };
+        handleRunError(err);
+        return { runId, agentError: String(err) };
       }
     } else {
       void (async () => {
@@ -127,28 +141,9 @@ export function createGatewayHooksRequestHandler(params: {
             lane: "cron",
             deliveryContract: "shared",
           });
-          const summary =
-            normalizeOptionalString(result.summary) ||
-            normalizeOptionalString(result.error) ||
-            result.status;
-          const prefix =
-            result.status === "ok" ? `Hook ${value.name}` : `Hook ${value.name} (${result.status})`;
-          if (!result.delivered) {
-            enqueueSystemEvent(`${prefix}: ${summary}`.trim(), {
-              sessionKey: mainSessionKey,
-            });
-            if (value.wakeMode === "now") {
-              requestHeartbeatNow({ reason: `hook:${jobId}` });
-            }
-          }
+          handleRunResult(result);
         } catch (err) {
-          logHooks.warn(`hook agent failed: ${String(err)}`);
-          enqueueSystemEvent(`Hook ${value.name} (error): ${String(err)}`, {
-            sessionKey: mainSessionKey,
-          });
-          if (value.wakeMode === "now") {
-            requestHeartbeatNow({ reason: `hook:${jobId}:error` });
-          }
+          handleRunError(err);
         }
       })();
 
