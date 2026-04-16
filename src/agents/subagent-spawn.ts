@@ -286,19 +286,25 @@ function summarizeError(err: unknown): string {
 function resolveRequesterOriginForChild(params: {
   cfg: OpenClawConfig;
   targetAgentId: string;
+  requesterAgentId: string;
   requesterChannel?: string;
   requesterAccountId?: string;
   requesterTo?: string;
   requesterThreadId?: string | number;
 }) {
-  const boundAccountId = params.requesterChannel
-    ? resolveFirstBoundAccountId({
-        cfg: params.cfg,
-        channelId: params.requesterChannel,
-        agentId: params.targetAgentId,
-        peerId: params.requesterTo,
-      })
-    : undefined;
+  // Same-agent spawns (a child of the same agent) must keep the caller's active
+  // inbound account, not re-resolve via bindings — the caller is already acting
+  // as that agent with a specific account, and a lookup could pick a different
+  // binding when the same agent has multiple accounts configured.
+  const boundAccountId =
+    params.requesterChannel && params.targetAgentId !== params.requesterAgentId
+      ? resolveFirstBoundAccountId({
+          cfg: params.cfg,
+          channelId: params.requesterChannel,
+          agentId: params.targetAgentId,
+          peerId: params.requesterTo,
+        })
+      : undefined;
   return normalizeDeliveryContext({
     channel: params.requesterChannel,
     accountId: boundAccountId ?? params.requesterAccountId,
@@ -471,6 +477,7 @@ export async function spawnSubagentDirect(
   const requesterOrigin = resolveRequesterOriginForChild({
     cfg,
     targetAgentId,
+    requesterAgentId,
     requesterChannel: ctx.agentChannel,
     requesterAccountId: ctx.agentAccountId,
     requesterTo: ctx.agentTo,
