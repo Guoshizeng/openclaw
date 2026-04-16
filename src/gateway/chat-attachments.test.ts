@@ -179,8 +179,8 @@ describe("shared attachment validation", () => {
   });
 });
 
-describe("text-only model mode (supportsImages=false)", () => {
-  it("offloads images to media store instead of dropping them", async () => {
+describe("parseMessageWithAttachments default behavior", () => {
+  it("default path: small images are passed inline (not offloaded)", async () => {
     const { parsed, logs } = await parseWithWarnings("look at this", [
       {
         type: "image",
@@ -194,6 +194,9 @@ describe("text-only model mode (supportsImages=false)", () => {
     expect(parsed.images).toHaveLength(1);
     expect(parsed.offloadedRefs).toHaveLength(0);
   });
+});
+
+describe("text-only model mode (supportsImages=false)", () => {
 
   it("offloads all images when supportsImages=false", async () => {
     const logs: string[] = [];

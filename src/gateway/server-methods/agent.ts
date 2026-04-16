@@ -402,7 +402,9 @@ export const agentHandlers: GatewayRequestHandlers = {
         if (!supportsImages && parsed.offloadedRefs.length > 0) {
           const resolvedAgentId = requestedSessionKeyRaw
             ? resolveSessionAgentId({ sessionKey: requestedSessionKeyRaw, config: cfg })
-            : undefined;
+            : request.agentId
+              ? normalizeAgentId(String(request.agentId))
+              : undefined;
           const agentDir = resolvedAgentId ? resolveAgentDir(cfg, resolvedAgentId) : undefined;
           const described = await describeOffloadedImagesForTextOnlyModel({
             parsed,

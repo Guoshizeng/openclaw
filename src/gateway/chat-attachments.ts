@@ -549,14 +549,13 @@ export async function describeOffloadedImagesForTextOnlyModel(params: {
     return parsed;
   }
 
-  // Dynamically import to avoid pulling heavy media-understanding deps
-  // into the Gateway bundle when not needed (most requests don't need this).
-  let resolveAutoImageModel: typeof import("../media-understanding/runner.js").resolveAutoImageModel | undefined;
-  let describeImageFileWithModel: typeof import("../media-understanding/runtime.js").describeImageFileWithModel | undefined;
+  // Dynamically import the media-understanding description functions
+  // through the *.runtime.ts boundary convention (see CLAUDE.md).
+  let resolveAutoImageModel: typeof import("./media-understanding-describe.runtime.js").resolveAutoImageModel | undefined;
+  let describeImageFileWithModel: typeof import("./media-understanding-describe.runtime.js").describeImageFileWithModel | undefined;
   try {
-    const runner = await import("../media-understanding/runner.js");
-    resolveAutoImageModel = runner.resolveAutoImageModel;
-    const runtime = await import("../media-understanding/runtime.js");
+    const runtime = await import("./media-understanding-describe.runtime.js");
+    resolveAutoImageModel = runtime.resolveAutoImageModel;
     describeImageFileWithModel = runtime.describeImageFileWithModel;
   } catch {
     log?.warn("describeOffloadedImages: failed to import media-understanding modules");
