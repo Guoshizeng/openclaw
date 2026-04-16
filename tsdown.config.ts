@@ -91,7 +91,9 @@ function nodeBuildConfig(config: UserConfig): UserConfig {
   };
 }
 
-const bundledPluginBuildEntries = collectBundledPluginBuildEntries();
+const bundledPluginBuildEntries = collectBundledPluginBuildEntries().filter(
+  ({ id }) => id !== "acpx" && !id.startsWith("acpx/"),
+);
 const bundledPluginRuntimeDependencies = listBundledPluginRuntimeDependencies();
 const shouldBuildPrivateQaEntries = process.env.OPENCLAW_BUILD_PRIVATE_QA === "1";
 
