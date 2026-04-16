@@ -17,6 +17,18 @@ export type GatewayReloadPlan = {
   noopPaths: string[];
 };
 
+/**
+ * Plugin install records (`plugins.installs.<id>.*`) refresh `resolvedAt` / `installedAt` during
+ * npm installs and runtime self-updates without changing `plugins.entries` or other effective
+ * gateway config. The broad `plugins → restart` rule would otherwise stop the process (#49474).
+ */
+export function isPluginInstallRecordMetadataPath(path: string): boolean {
+  if (!path.startsWith("plugins.installs.")) {
+    return false;
+  }
+  return path.endsWith(".resolvedAt") || path.endsWith(".installedAt");
+}
+
 type ReloadRule = {
   prefix: string;
   kind: "restart" | "hot" | "none";

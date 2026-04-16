@@ -8,7 +8,11 @@ import type {
 } from "../config/config.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import { isPlainObject } from "../utils.js";
-import { buildGatewayReloadPlan, type GatewayReloadPlan } from "./config-reload-plan.js";
+import {
+  buildGatewayReloadPlan,
+  isPluginInstallRecordMetadataPath,
+  type GatewayReloadPlan,
+} from "./config-reload-plan.js";
 
 export { buildGatewayReloadPlan };
 export type { ChannelKind, GatewayReloadPlan } from "./config-reload-plan.js";
@@ -157,9 +161,10 @@ export function startGatewayConfigReloader(opts: {
   };
 
   const applySnapshot = async (nextConfig: OpenClawConfig) => {
-    const changedPaths = diffConfigPaths(currentConfig, nextConfig);
+    const rawChangedPaths = diffConfigPaths(currentConfig, nextConfig);
     currentConfig = nextConfig;
     settings = resolveGatewayReloadSettings(nextConfig);
+    const changedPaths = rawChangedPaths.filter((path) => !isPluginInstallRecordMetadataPath(path));
     if (changedPaths.length === 0) {
       return;
     }
