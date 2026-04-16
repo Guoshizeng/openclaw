@@ -546,7 +546,7 @@ async function prestageNonImageOffloads(params: {
       MediaType: nonImage[0].mimeType,
       MediaTypes: nonImage.map((ref) => ref.mimeType),
     };
-    await stageSandboxMedia({
+    const stageResult = await stageSandboxMedia({
       ctx: stagingCtx,
       sessionCtx: stagingCtx as TemplateContext,
       cfg: params.cfg,
@@ -554,13 +554,22 @@ async function prestageNonImageOffloads(params: {
       workspaceDir,
     });
 
-    const stagedPaths = stagingCtx.MediaPaths ?? [];
-    const stagedTypes = stagingCtx.MediaTypes ?? nonImage.map((ref) => ref.mimeType);
-    if (stagedPaths.length !== nonImage.length) {
+    // stageSandboxMedia keeps unstaged entries as their original absolute path,
+    // so length parity with `nonImage` does not prove every file landed in the
+    // sandbox. The RPC max (resolveChatAttachmentMaxBytes, default 20MB) can
+    // admit files above the staging cap (STAGED_MEDIA_MAX_BYTES = 5MB), which
+    // would otherwise be silently dropped and shipped to the agent as an
+    // unreadable host path. Check the `staged` map so any missing source
+    // becomes a 5xx MediaOffloadError the client can retry.
+    const stagedSources = stageResult.staged;
+    const missing = nonImage.filter((ref) => !stagedSources.has(ref.path));
+    if (missing.length > 0) {
       throw new Error(
-        `non-image attachment staging incomplete: ${stagedPaths.length}/${nonImage.length} paths staged into sandbox workspace`,
+        `non-image attachment staging incomplete: ${stagedSources.size}/${nonImage.length} paths staged into sandbox workspace (missing: ${missing.map((ref) => ref.path).join(", ")})`,
       );
     }
+    const stagedPaths = stagingCtx.MediaPaths ?? [];
+    const stagedTypes = stagingCtx.MediaTypes ?? nonImage.map((ref) => ref.mimeType);
 
     const absolutePaths = stagedPaths.map((p) =>
       path.isAbsolute(p) ? p : path.join(sandbox.workspaceDir, p),

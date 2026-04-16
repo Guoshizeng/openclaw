@@ -48,6 +48,7 @@ const mockState = vi.hoisted(() => ({
   sandboxWorkspace: null as { workspaceDir: string; containerWorkdir?: string } | null,
   stageSandboxMediaError: null as Error | null,
   stagedRelativePaths: null as string[] | null,
+  unstagedSources: null as string[] | null,
   deleteMediaBufferCalls: [] as Array<{ id: string; subdir?: string }>,
 }));
 
@@ -177,10 +178,29 @@ vi.mock("../../auto-reply/reply/stage-sandbox-media.js", () => ({
       if (mockState.stageSandboxMediaError) {
         throw mockState.stageSandboxMediaError;
       }
+      const staged = new Map<string, string>();
+      const originalPaths = params.ctx.MediaPaths ?? [];
       if (mockState.stagedRelativePaths) {
         params.ctx.MediaPaths = [...mockState.stagedRelativePaths];
         params.ctx.MediaPath = mockState.stagedRelativePaths[0];
+        const mapping = mockState.stagedRelativePaths;
+        for (let i = 0; i < mapping.length; i += 1) {
+          const source = originalPaths[i];
+          if (source) {
+            staged.set(source, mapping[i]);
+          }
+        }
       }
+      // `unstagedSources` lets tests simulate partial staging failure — sources
+      // listed here are excluded from the `staged` map even though the caller's
+      // ctx still carries their original absolute paths (mirroring how the real
+      // stageSandboxMedia silently skips over-cap files).
+      if (mockState.unstagedSources) {
+        for (const source of mockState.unstagedSources) {
+          staged.delete(source);
+        }
+      }
+      return { staged };
     },
   ),
 }));
@@ -451,6 +471,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     mockState.sandboxWorkspace = null;
     mockState.stageSandboxMediaError = null;
     mockState.stagedRelativePaths = null;
+    mockState.unstagedSources = null;
     mockState.deleteMediaBufferCalls = [];
   });
 
@@ -2215,6 +2236,85 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     expect(error?.message ?? String(error)).toMatch(/ENOSPC|non-image attachments/i);
     // Orphaned media-store files are cleaned up before the 5xx surfaces.
     expect(mockState.deleteMediaBufferCalls).toEqual([{ id: "saved-media", subdir: "inbound" }]);
+  });
+
+  it("surfaces partial non-image staging failures as 5xx UNAVAILABLE", async () => {
+    // Regression: stageSandboxMedia keeps unstaged entries as their original
+    // absolute path, so a simple `stagedPaths.length === nonImage.length` check
+    // cannot detect when one of the files silently fell out (e.g. a file
+    // between the RPC cap via resolveChatAttachmentMaxBytes and the staging
+    // cap of STAGED_MEDIA_MAX_BYTES). Prestage must compare the returned
+    // `staged` sources against the offloaded refs instead of counting paths.
+    createTranscriptFixture("openclaw-chat-send-stage-partial-");
+    mockState.finalText = "ok";
+    mockState.sessionEntry = {
+      modelProvider: "test-provider",
+      model: "vision-model",
+    };
+    mockState.modelCatalog = [
+      {
+        provider: "test-provider",
+        id: "vision-model",
+        name: "Vision model",
+        input: ["text", "image"],
+      },
+    ];
+    mockState.savedMediaResults = [
+      { path: "/home/user/.openclaw/media/inbound/small.pdf", contentType: "application/pdf" },
+      { path: "/home/user/.openclaw/media/inbound/big.pdf", contentType: "application/pdf" },
+    ];
+    mockState.sandboxWorkspace = { workspaceDir: "/sandbox/workspace" };
+    // Only the first file is staged into the sandbox; the second keeps its
+    // original absolute path even though the mocked rewrite would make
+    // MediaPaths.length still equal nonImage.length.
+    mockState.stagedRelativePaths = [
+      "media/inbound/small.pdf",
+      "/home/user/.openclaw/media/inbound/big.pdf",
+    ];
+    mockState.unstagedSources = ["/home/user/.openclaw/media/inbound/big.pdf"];
+    const respond = vi.fn();
+    const context = createChatContext();
+    const pdfSmall = Buffer.from("%PDF-1.4\n%small\n").toString("base64");
+    const pdfBig = Buffer.from("%PDF-1.4\n%big\n").toString("base64");
+
+    await runNonStreamingChatSend({
+      context,
+      respond,
+      idempotencyKey: "idem-stage-partial",
+      message: "read these",
+      requestParams: {
+        attachments: [
+          {
+            type: "file",
+            mimeType: "application/pdf",
+            fileName: "small.pdf",
+            content: pdfSmall,
+          },
+          {
+            type: "file",
+            mimeType: "application/pdf",
+            fileName: "big.pdf",
+            content: pdfBig,
+          },
+        ],
+      },
+      expectBroadcast: false,
+      waitFor: "none",
+    });
+
+    expect(mockState.lastDispatchCtx).toBeUndefined();
+    expect(respond).toHaveBeenCalledTimes(1);
+    const [ok, payload, error] = respond.mock.calls[0] ?? [];
+    expect(ok).toBe(false);
+    expect(payload).toBeUndefined();
+    expect(error?.code).toBe(ErrorCodes.UNAVAILABLE);
+    expect(error?.message ?? String(error)).toMatch(/staging incomplete|non-image attachments/i);
+    // Orphaned media-store files are cleaned up before the 5xx surfaces so
+    // retries on the client do not accumulate phantom inbound files.
+    expect(mockState.deleteMediaBufferCalls).toEqual([
+      { id: "saved-media", subdir: "inbound" },
+      { id: "saved-media", subdir: "inbound" },
+    ]);
   });
 
   it("passes imageOrder for mixed inline and offloaded chat.send attachments", async () => {
