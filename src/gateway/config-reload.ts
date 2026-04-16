@@ -166,6 +166,11 @@ export function startGatewayConfigReloader(opts: {
     settings = resolveGatewayReloadSettings(nextConfig);
     const changedPaths = rawChangedPaths.filter((path) => !isPluginInstallRecordMetadataPath(path));
     if (changedPaths.length === 0) {
+      if (rawChangedPaths.length > 0) {
+        opts.log.info(
+          `config change suppressed (install-record metadata only: ${rawChangedPaths.join(", ")})`,
+        );
+      }
       return;
     }
 

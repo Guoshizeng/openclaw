@@ -511,6 +511,9 @@ describe("startGatewayConfigReloader", () => {
     await vi.runOnlyPendingTimersAsync();
     expect(harness.onHotReload).not.toHaveBeenCalled();
     expect(harness.onRestart).not.toHaveBeenCalled();
+    expect(harness.log.info).toHaveBeenCalledWith(
+      expect.stringContaining("config change suppressed (install-record metadata only:"),
+    );
     await harness.reloader.stop();
   });
 
