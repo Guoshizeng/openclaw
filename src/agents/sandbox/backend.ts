@@ -23,7 +23,23 @@ export type {
   SandboxFsBridgeContext,
 } from "./backend-handle.types.js";
 
-const SANDBOX_BACKEND_FACTORIES = new Map<SandboxBackendId, RegisteredSandboxBackend>();
+const SANDBOX_BACKEND_STATE = Symbol.for("openclaw.sandboxBackendState");
+
+type SandboxBackendState = {
+  factories: Map<SandboxBackendId, RegisteredSandboxBackend>;
+};
+
+const SANDBOX_BACKEND_FACTORIES: Map<SandboxBackendId, RegisteredSandboxBackend> = (() => {
+  const globalState = globalThis as typeof globalThis & {
+    [SANDBOX_BACKEND_STATE]?: SandboxBackendState;
+  };
+  if (!globalState[SANDBOX_BACKEND_STATE]) {
+    globalState[SANDBOX_BACKEND_STATE] = {
+      factories: new Map<SandboxBackendId, RegisteredSandboxBackend>(),
+    };
+  }
+  return globalState[SANDBOX_BACKEND_STATE].factories;
+})();
 
 function normalizeSandboxBackendId(id: string): SandboxBackendId {
   const normalized = normalizeOptionalLowercaseString(id);
