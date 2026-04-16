@@ -505,6 +505,20 @@ describe("promptSingleChannelToken", () => {
     expect(result).toEqual(expected);
     expect(prompter.text).toHaveBeenCalledTimes(expectTextCalls);
   });
+
+  it("does not crash when prompter.text returns undefined (#67649)", async () => {
+    const prompter = {
+      confirm: vi.fn(async () => false),
+      text: vi.fn(async () => undefined as unknown as string),
+    };
+    const result = await runPromptSingleToken({
+      prompter,
+      accountConfigured: false,
+      canUseEnv: false,
+      hasConfigToken: false,
+    });
+    expect(result).toEqual({ useEnv: false, token: "" });
+  });
 });
 
 describe("promptSingleChannelSecretInput", () => {

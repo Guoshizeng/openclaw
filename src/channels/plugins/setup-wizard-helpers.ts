@@ -51,7 +51,7 @@ export const promptAccountId: PromptAccountId = async (params: PromptAccountIdPa
     message: `New ${params.label} account id`,
     validate: (value) => (normalizeOptionalString(value) ? undefined : "Required"),
   });
-  const normalized = normalizeAccountId(entered);
+  const normalized = normalizeAccountId(typeof entered === "string" ? entered : "");
   if ((normalizeOptionalString(entered) ?? "") !== normalized) {
     await params.prompter.note(
       `Normalized account id to "${normalized}".`,
@@ -985,13 +985,13 @@ export async function promptSingleChannelToken(params: {
   keepPrompt: string;
   inputPrompt: string;
 }): Promise<{ useEnv: boolean; token: string | null }> {
-  const promptToken = async (): Promise<string> =>
-    (
-      await params.prompter.text({
-        message: params.inputPrompt,
-        validate: (value) => (value?.trim() ? undefined : "Required"),
-      })
-    ).trim();
+  const promptToken = async (): Promise<string> => {
+    const raw = await params.prompter.text({
+      message: params.inputPrompt,
+      validate: (value) => (value?.trim() ? undefined : "Required"),
+    });
+    return typeof raw === "string" ? raw.trim() : "";
+  };
 
   if (params.canUseEnv) {
     const keepEnv = await params.prompter.confirm({
@@ -1218,7 +1218,7 @@ export async function promptParsedAllowFromForAccount<TConfig extends OpenClawCo
       return params.parseEntries(raw).error;
     },
   });
-  const parsed = params.parseEntries(entry);
+  const parsed = params.parseEntries(typeof entry === "string" ? entry : "");
   const unique =
     params.mergeEntries?.({
       existing,
@@ -1515,7 +1515,7 @@ export async function promptResolvedAllowFrom(params: {
       initialValue: params.existing[0] ? String(params.existing[0]) : undefined,
       validate: (value) => (normalizeOptionalString(value) ? undefined : "Required"),
     });
-    const parts = params.parseInputs(entry);
+    const parts = params.parseInputs(typeof entry === "string" ? entry : "");
     if (!params.token) {
       const ids = parts.map(params.parseId).filter(Boolean) as string[];
       if (ids.length !== parts.length) {
