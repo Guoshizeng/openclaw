@@ -8,6 +8,7 @@ import { onAgentEvent } from "../infra/agent-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { importRuntimeModule } from "../shared/runtime-import.js";
 import { type DeliveryContext, normalizeDeliveryContext } from "../utils/delivery-context.js";
+import { resolveOpenClawAgentDir } from "./agent-paths.js";
 import type { ensureRuntimePluginsLoaded as ensureRuntimePluginsLoadedFn } from "./runtime-plugins.js";
 import type { SubagentRunOutcome } from "./subagent-announce-output.js";
 import { resetAnnounceQueuesForTests } from "./subagent-announce-queue.js";
@@ -299,6 +300,7 @@ async function notifyContextEngineSubagentEnded(params: {
       allowGatewaySubagentBinding: true,
     });
     const engine = await resolveSubagentRegistryContextEngine(cfg, {
+      agentDir: resolveOpenClawAgentDir(),
       workspaceDir: params.workspaceDir,
     });
     if (!engine.onSubagentEnded) {
