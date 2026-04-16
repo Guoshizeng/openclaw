@@ -285,6 +285,39 @@ function summarizeError(err: unknown): string {
   return "error";
 }
 
+// Delivery targets carry a channel-side prefix (e.g. Matrix uses `room:<roomId>`
+// for thread delivery), but route bindings store raw peer ids on `match.peer.id`.
+// Strip known prefixes so exact peer matches in resolveFirstBoundAccountId do not
+// silently fail for real inbound traffic. Channel-specific plugins may apply
+// additional namespacing via `<channelId>:` as well.
+const DELIVERY_TARGET_PREFIXES = ["room:", "channel:", "chat:", "user:", "dm:", "group:"];
+
+function normalizeRequesterPeerId(
+  channelId: string | undefined,
+  requesterTo: string | undefined,
+): string | undefined {
+  if (!requesterTo) {
+    return undefined;
+  }
+  let value = requesterTo.trim();
+  if (!value) {
+    return undefined;
+  }
+  for (const prefix of DELIVERY_TARGET_PREFIXES) {
+    if (value.toLowerCase().startsWith(prefix)) {
+      value = value.slice(prefix.length).trim();
+      break;
+    }
+  }
+  if (channelId) {
+    const namespaced = `${channelId.toLowerCase()}:`;
+    if (value.toLowerCase().startsWith(namespaced)) {
+      value = value.slice(namespaced.length).trim();
+    }
+  }
+  return value || undefined;
+}
+
 function inferPeerKindForChannel(
   channelId: string | undefined,
   peerId: string | undefined,
@@ -309,13 +342,14 @@ function resolveRequesterOriginForChild(params: {
   // inbound account, not re-resolve via bindings — the caller is already acting
   // as that agent with a specific account, and a lookup could pick a different
   // binding when the same agent has multiple accounts configured.
+  const normalizedPeerId = normalizeRequesterPeerId(params.requesterChannel, params.requesterTo);
   const boundAccountId =
     params.requesterChannel && params.targetAgentId !== params.requesterAgentId
       ? resolveFirstBoundAccountId({
           cfg: params.cfg,
           channelId: params.requesterChannel,
           agentId: params.targetAgentId,
-          peerId: params.requesterTo,
+          peerId: normalizedPeerId,
           peerKind: inferPeerKindForChannel(params.requesterChannel, params.requesterTo),
         })
       : undefined;
